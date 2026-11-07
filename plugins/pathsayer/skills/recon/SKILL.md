@@ -167,6 +167,7 @@ One line per attribution. It reads one of these ways:
 71% alive · removed 74d ago
 removed 40 lines
 drift unknown, write never committed
+drift unknown, commit 2cd78155 too large to store
 drift unknown, write not captured
 drift unknown, write outside this repo
 drift unknown, file not in git
@@ -178,7 +179,9 @@ the latest death; `→` names up to three (share of the dead lines each) — pas
 `atr_…` to `recon_get` to read one. `removed` — the lines died with no successor.
 `drift unknown, <why>` — this attribution's code cannot be tracked, so nothing
 here says whether it still stands: `write never committed` (the decision lives
-only in the conversation — apply the ruling, don't look for the code), `write
+only in the conversation — apply the ruling, don't look for the code), `commit
+<sha> too large to store` (the write WAS committed, in a commit whose code the
+record could not keep — read it with `git show <sha>`), `write
 not captured` (it changed code we didn't record), `write outside this repo`
 (a scratchpad, the memory dir), `file not in git` (a local or ignored file).
 
@@ -277,7 +280,9 @@ current name and the header says so (`seeded 15 holders of old.ts → new.ts (re
 `base`+`head` — the commit's own diff, as the record saw it: the attributions whose
 lines that commit removed, hunk by hunk. It works once the record has synced and
 measured the commit; until then the response says `not in the repo lane yet` or
-`walked, not yet swept — pass the diff`. For the commit you just made, pass `diff` —
+`walked, not yet swept — pass the diff`. A commit too large to store walks its
+stored files and names the rest as a miss (`N files too large to store: … — pass
+the diff`). For the commit you just made, pass `diff` —
 a commit minutes old is never in the record yet; `commit` is for one the record has
 synced (hours, on a connected repo). **Deep recon on a commit** is this same
 recipe with the diff as the ask — the plugin runs it for you after every `git commit`
@@ -309,7 +314,10 @@ walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps �
   lastTogether}`, at most 3), and `copied` (present only when some asked lines are a copy: one entry per run of lines that first entered the repo in another file — `id` the seed holding them, `lines` the copied lines among the ones you asked about, `from` the origin file and range at the commit they first landed in, `origin` the turn that wrote them there as an `atr_…` or `null` when no recorded turn did, `commit`, `identical` (%), `match` `exact` | `edited`, `state` `alive` | `deleted` | `off_repo` | `uncommitted` | `unrecorded`, and `holders`, how many files held the run). The check is line-scoped; the link between the two turns is the `copied` edge in the graph, which is there whichever of the copier's lines you asked about.
 - **`misses`** — everything you asked for that resolved to nothing, named: an id,
   a file `(no holders)`, a positional span as `file:start+lines`, a code span as
-  its file and first distinctive line.
+  its file and first distinctive line. A file with recorded writes that none of
+  them hold says so: `(no holders) — N recorded writes, none placed`, plus
+  `; commit <sha> too large to store` when that is why — read that commit with
+  `git show`, it is not "no history".
 - **`moved`** — seeds that arrived through a refactor: the writer whose lines
   were moved into the file you asked about, and the file it wrote them in. The
   mover's turn says "moved"; this writer's says why.
@@ -496,4 +504,4 @@ provenance for writes.
 
 ---
 
-*recon skill v1.0.20261107.1*
+*recon skill v1.0.20261107.2*
