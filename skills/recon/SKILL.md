@@ -287,10 +287,10 @@ to gather the diff (`git show HEAD -U3`) and walk it yourself.
 What comes back:
 
 ```
-walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps · mass 81% kept · 16 seeds. <legend>
+walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps · kept 28 of 640 walked · 81% of relevance — top from=29 continues · 16 seeds. <legend>
 
 { "seeds": [...], "checks": { "replaced": [...], "overlaps": [...], "absences": [...], "copied"?: [...] },
-  "misses": [...], "budget": { "massKept", "truncated", "frontier" }, "newGround"?, "unmatchable"? }
+  "misses": [...], "budget": { "massKept", "truncated", "walked", "frontier" }, "newGround"?, "unmatchable"? }
 
 <!-- pathsayer-recon/6 rcn=rcn_… walk=n:28,rp:15,ov:2,ab:0[,cp:3] -->
 ```
@@ -298,6 +298,7 @@ walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps �
 - **The header** — how big the walk was and its id (`rcn_…`). The nodes and
   edges are stored under that id, with every attribution's full intent, `mass`,
   `role`, `since` and `holds`; ask for them with `recon_walk_query`.
+  A walk also stores every node it collected and did not keep — the cut — so `kept 28 of 640 walked` means 612 more are one `top from=29` away, and every verb but `checks` reaches them.
 - **`seeds`** — what the walk started from, as `atr_…` ids.
 - **`checks`** — the lists: `replaced` (attributions whose living code the
   ask touches, highest `mass` first), `overlaps` (pairs of attributions whose
@@ -312,8 +313,7 @@ walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps �
 - **`moved`** — seeds that arrived through a refactor: the writer whose lines
   were moved into the file you asked about, and the file it wrote them in. The
   mover's turn says "moved"; this writer's says why.
-- **`budget`** — `massKept` (the share of relevance the walk kept), `truncated`,
-  and `frontier` (ids to re-seed from if you want more).
+- **`budget`** — `massKept` (the share of relevance the kept nodes hold), `truncated`, `walked` (every node the walk collected, kept and cut — all stored), and `frontier` (on a `"*"` walk, the holders past 25).
 - **`newGround`** / **`unmatchable`** — diff and commit walks only: hunks with no
   recorded prior (no recorded reason exists — say that, never invent one), and
   hunks whose removed lines were all too short to look up (we could not check,
@@ -338,7 +338,7 @@ call({ op: "recon_walk_query", args: { rcn: "rcn_…", verb: "now", id: "<seed i
 ```
 
 `verb` is one of: `checks` — the lists again (the default). `top` — which
-attributions matter most (by mass; `n`, default 10). `grep` — which attributions talk
+attributions matter most (by mass; `n`, default 10; `from` pages down one list — the kept ones by mass, then the ones the walk cut, in their rank, e.g. `top from=29 n=25` — and each page ends with the next call; cut rows read role `cut`: no `since` or line ranges are stored for them and they are not in `checks`, but every other verb reaches them). `grep` — which attributions talk
 about X (`pattern`, a regex; a lower-case pattern matches either case; `placement
 tick` also finds `placementTick`; narrow with `file`, a substring or glob over the
 files an attribution holds, or `author` — either works alone; rows show the matching
@@ -376,7 +376,7 @@ Same recipe, same checks, one list:
    document). A plan number is its plan document
    plus the units it names. After a commit: the diff (just made) or `commit`
    (older) — the plugin does this one for you. Read the header: how many nodes,
-   how many seeds, how much mass was kept, whether it was truncated. Read
+   how many seeds, how much mass was kept, whether it was truncated — and how many it walked and did not keep: those are stored and `grep` searches them too, so before you conclude that nothing conflicts, `grep` the words of your ask across the whole walk. Read
    `misses` too — a region the record could not match is not "no history", it
    is "not looked up". When the header's seed count is more than half the
    nodes, mass is flat: `grep` for the words of your ask — the function, the
@@ -496,4 +496,4 @@ provenance for writes.
 
 ---
 
-*recon skill v1.0.20261102.2*
+*recon skill v1.0.20261107.1*
