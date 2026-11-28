@@ -9,6 +9,8 @@ agents. This repo is **both**:
 - **`skills/`** — the same skills as raw, portable `SKILL.md` files (the open
   Agent-Skills format), for any tool or for reading directly.
 
+The plugin's hooks run on the Node.js already on your machine. It needs Node.js 22 or newer.
+
 ## Claude Code
 
 ```

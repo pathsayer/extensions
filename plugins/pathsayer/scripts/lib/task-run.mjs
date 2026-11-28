@@ -34,8 +34,10 @@ import { crawlHome, detectHarness, isCodexCloud, isRemoteHarness, stateDir } fro
 export const TASK_RUN_ID = /^run_[0-9a-f]{16}$/;
 const TASK_RUN_LINE = /^pathsayer-task-run:\s*(run_[0-9a-f]{16})\s*$/;
 
-/** The identity a commit made by the hook carries when the checkout has none configured. */
-const HOOK_IDENTITY = ['-c', 'user.name=Pathsayer', '-c', 'user.email=hook@pathsayer.com'];
+/** The identity a commit made by the hook carries when the checkout has none configured. It names
+ *  no domain at all (2026-11-27): a commit lands in the person's own repo, whichever Pathsayer the
+ *  plugin talks to, so it carries no server's address (git takes an address with no domain). */
+const HOOK_IDENTITY = ['-c', 'user.name=Pathsayer hook', '-c', 'user.email=pathsayer-hook'];
 
 /** git in a directory, stdout as text; stderr is captured so a failure can be reported. */
 function run(cwd, args, opts = {}) {

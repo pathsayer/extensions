@@ -20,14 +20,11 @@ import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
 import { resolveOrigin, stageTicket, hasBearer, detectHarness } from './lib/hookauth.mjs';
+import { trayFiles } from './lib/shipper.mjs';
 import { healQuietly } from './lib/self-heal.mjs'; // a frozen session runs current code: forward the older builds beside this one
 healQuietly(import.meta.url);
 
-/** The plugin's baked origin — generated at build (lib/origin.mjs); source-tree runs (the rig)
- *  fall back to prod, which the rig's env pins override anyway. */
-async function bakedOrigin() {
-  try { return (await import('./lib/origin.mjs')).BAKED_ORIGIN; } catch { return 'https://pathsayer.com'; }
-}
+// (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its own.)
 
 async function readStdin() {
   const chunks = [];
@@ -48,12 +45,16 @@ async function main() {
 
   // the shared auth module owns paths, freshness, and locking. The rig's and the
   // containers' PATHSAYER_TOKEN_FILE / PATHSAYER_TICKET_FILE pins are honored inside it.
-  const origin = resolveOrigin({ baked: await bakedOrigin() });
+  const origin = resolveOrigin(); // the server an install named, or none (2026-11-27: no built-in one)
   const sessionId = payload.session_id || 'default';
   // ONCE PER MACHINE, BY ANY RUNG (2026-09-15): the tray's client-token file, PATHSAYER_TOKEN,
   // or the cached bearer — any of them is silence, whatever session this is. Only a machine with
   // none (no tray signed in, no variable, no cached bearer) hears anything.
-  if (hasBearer({ origin })) return;
+  if (origin && hasBearer({ origin })) return;
+  if (process.env.PATHSAYER_TOKEN) return; // a pasted token arms the machine, whatever its server
+  // 2026-11-27 — a tray signed in to ANY server arms the machine: the hooks follow the tray that ships
+  // the session (lib/shipper.mjs), so a machine whose only tray serves another server is not unarmed.
+  if (trayFiles().length > 0) return;
 
   // ONE plain line to the USER (`systemMessage` is the hook field the harness shows the person,
   // never the model) — install and sign in to the tray, or create a token and set the variable.
@@ -65,12 +66,12 @@ async function main() {
   void event; void sessionId; void randomBytes; void stageTicket;
   const userLine =
     'Pathsayer: this machine\'s recon hooks are not armed. Install and sign in to the Pathsayer tray, ' +
-    'or set PATHSAYER_TOKEN from "Connect Cloud Device" on pathsayer.com/app.';
+    'or set PATHSAYER_TOKEN from "Connect Cloud Device" in the Pathsayer web app.';
   process.stdout.write(JSON.stringify({ systemMessage: userLine }));
 }
 
 // Ends by returning, never process.exit — Node 24 on Windows aborts at exit after a fetch
-// (2026-09-10, Cameron; the why is on recon-hook.mjs's tail, the pin is windows-exit.test.mjs).
+// (2026-09-10, Casey; the why is on recon-hook.mjs's tail, the pin is windows-exit.test.mjs).
 main()
   .then(() => { process.exitCode = 0; })
   .catch(() => { process.exitCode = 0; }); // fail-open: a mint-hook error must never block the turn

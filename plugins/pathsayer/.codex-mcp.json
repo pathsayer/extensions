@@ -13,6 +13,7 @@
         "PATHSAYER_BASE",
         "PATHSAYER_HOOK_STATE",
         "PATHSAYER_HARNESS",
+        "CODEX_HOME",
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "NO_PROXY",

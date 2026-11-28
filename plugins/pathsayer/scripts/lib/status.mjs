@@ -28,7 +28,7 @@ const UNDIM = '\x1b[22m';
  *  literal `/tmp`; on macOS and Linux that is the file, and os.tmpdir() is NOT (macOS: /var/folders/…).
  *  On Windows the literal `/tmp` is C:\tmp for Node (absent) while Git Bash mounts /tmp as the Windows
  *  temp directory (%TEMP%) — which is exactly os.tmpdir() there. Split by platform, never by tmpdir()
- *  (2026-09-10, Cameron: the bar never showed content on Windows). */
+ *  (2026-09-10, Casey: the bar never showed content on Windows). */
 export function statusDir(platform = process.platform, tmp = tmpdir()) {
   return platform === 'win32' ? tmp : '/tmp';
 }

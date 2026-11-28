@@ -28,13 +28,13 @@
 //   never blocks the harness: every outcome is exit 0; every failure is one stderr line. A 401
 //   says the token was refused (the device was removed on Home, or the token is wrong) and drops
 //   NOTHING — the credential is the environment's, not this script's.
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { join, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveOrigin, peekBearer, heldSecrets, detectHarness, isRemoteHarness, isCodexCloud } from './lib/hookauth.mjs';
+import { resolveOrigin, peekBearer, heldSecrets, detectHarness, isRemoteHarness, isCodexCloud, stateDir } from './lib/hookauth.mjs';
 import { displayNameOf, rootStateOf, toplevelOf } from './lib/checkout.mjs';
 import { maskExact } from './lib/mask.mjs';
 // 2026-09-23 — a session in a constellation RUN: the Stop hook is ONE script, this one, grown
@@ -66,11 +66,9 @@ const MAX_ROUNDS = 4; // declare → ship → confirm (a resync re-declares once
 const MAX_CHUNK_ITERS = 64; // per-session backstop against a pathological gap/resync loop
 const FETCH_TIMEOUT_MS = 20_000;
 
-/** The plugin's baked origin (build-generated); source-tree runs (the rig) fall back to prod,
- *  which the rig's PATHSAYER_ORIGIN pin overrides anyway. */
-async function bakedOrigin() {
-  try { return (await import('./lib/origin.mjs')).BAKED_ORIGIN; } catch { return 'https://pathsayer.com'; }
-}
+// (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its
+// own. This courier ships only where it is the shipper — a cloud environment, whose install named
+// its server (the origin file), or a run session, which the tray started with PATHSAYER_ORIGIN.)
 async function pluginVersion() {
   try {
     const pj = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.claude-plugin/plugin.json'), 'utf8'));
@@ -197,8 +195,86 @@ async function post(url, headers, body, kind) {
   } finally { clearTimeout(t); }
 }
 
+// ── 2026-11-27: A CLOUD SESSION FIRES ONLY ONCE ITS SHARING ADMITS IT ─────────────────────────────
+// The cloud door checks consent at the declaration (runtime ingest/declare-facts.ts): a session whose
+// (harness, repo) no enabled, placed row admits for this cloud device is refused `not_consented`. The
+// recon hook asks this once per session — at SessionStart, or at the first fire of a session that
+// started elsewhere — with ONE declaration of the session as the courier would declare it now (no
+// chunk is sent; see consentDeclaration), and fires only on `admitted`. The answer is kept beside the
+// session's run state.
+const consentPath = (ctx) => join(stateDir(ctx), 'consent.json');
+function readConsent(ctx) {
+  try {
+    const c = JSON.parse(readFileSync(consentPath(ctx), 'utf8'));
+    return c && (c.state === 'admitted' || c.state === 'refused') ? c : null;
+  } catch { return null; }
+}
+function writeConsent(ctx, patch) {
+  try { writeFileSync(consentPath(ctx), JSON.stringify({ ...(readConsent(ctx) ?? {}), ...patch })); } catch { /* best effort */ }
+}
+/** The refusal has been said to the person (once per session). */
+export function markConsentTold(ctx) { writeConsent(ctx, { told: true }); }
+
+/** The consent question's request body: this session declared exactly as the courier would declare it now — its
+ *  transcript's aligned end, generation 0, the prefix hash of its (masked) bytes, origin 0. Never a bytes-free shape: a
+ *  declaration's prefix_sha is a required hash (ManifestEntrySchema — the null-on-a-fresh-stream rule is the resume
+ *  token's), and byte 0 for a session an earlier container already shipped is a regress the door answers with a
+ *  generation bump. A session with nothing written yet declares 0 and the hash of nothing (nothing is stored for it).
+ *  Checked against the real schema in runtime tests/node/consent-declaration-215.test.ts. */
+export function consentDeclaration({ sessionId, harness, anchor, rootKnown, buf }) {
+  return {
+    protocol_version: RECONCILE_PROTOCOL_FACTS,
+    device_id: 'cloud', // the schema wants a name; the door scopes the device from the token, never this
+    account_id: '',
+    declarations: [{ session_id: sessionId, harness, anchor, byte_hwm: alignedEof(buf), generation: 0, prefix_sha: prefixSha(buf), origin_byte: 0, ...(rootKnown === false ? { root_known: false } : {}) }],
+    full: false,
+  };
+}
+
+/** Is this cloud session admitted by its environment's sharing? → { state: 'admitted' | 'refused' |
+ *  'unknown', told, ctx }. `unknown` (not a cloud harness, no server, no credential, the door not
+ *  reached) is not kept: the next fire asks again. Never throws. */
+export async function cloudConsent(payload, env = process.env) {
+  const unknown = { state: 'unknown', told: false, ctx: null };
+  try {
+    const codexCloud = isCodexCloud(env);
+    if (!codexCloud && !isRemoteHarness(env)) return unknown;
+    const origin = resolveOrigin();
+    const sessionId = typeof payload.session_id === 'string' && payload.session_id ? payload.session_id : null;
+    if (!origin || !sessionId) return unknown;
+    const ctx = { origin, sessionId };
+    const kept = readConsent(ctx);
+    if (kept) return { state: kept.state, told: kept.told === true, ctx };
+    const bearer = peekBearer({ origin });
+    if (bearer === null) return { ...unknown, ctx };
+    // the session's transcript as the courier would read it: masked the same way, so the prefix hash is the same; none yet
+    // (a session's first SessionStart) is the empty stream
+    let buf = Buffer.alloc(0);
+    const transcript = typeof payload.transcript_path === 'string' && payload.transcript_path ? payload.transcript_path : null;
+    if (transcript) { try { buf = maskExact(readFileSync(transcript), heldSecrets({ origin })); } catch { /* not written yet */ } }
+    const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+    const place = anchorFor(headCwdOf(buf) ?? cwd); // the courier's anchor rule: the session's own head cwd first
+    const body = consentDeclaration({ sessionId, harness: codexCloud ? CODEX_CLOUD_HARNESS : CLOUD_HARNESS, anchor: place.anchor, rootKnown: place.rootKnown, buf });
+    const res = await post(`${origin}/local-ingest/reconcile`, { ...(bearer.token ? { authorization: `Bearer ${bearer.token}` } : {}), 'content-type': 'application/json' }, JSON.stringify(body), 'POST');
+    if (!res.ok) { await drain(res); return { ...unknown, ctx }; }
+    const rec = await res.json().catch(() => null);
+    if (!rec || typeof rec !== 'object') return { ...unknown, ctx };
+    const refused = (rec.refused ?? []).some((r) => r && r.session_id === sessionId && (r.reason === 'not_consented' || r.reason === 'unresolved_shallow_anchor'));
+    const state = refused ? 'refused' : 'admitted';
+    writeConsent(ctx, { state, at: new Date().toISOString() });
+    return { state, told: false, ctx };
+  } catch { return unknown; }
+}
+
 export async function ship(payload, env = process.env) {
-  const origin = resolveOrigin({ baked: await bakedOrigin() });
+  const origin = resolveOrigin();
+  if (!origin) {
+    // no server named by an install or a tray-started run: a laptop ships nothing anyway (the tray
+    // captures there); a cloud environment says, once per stop, that its setup named no server
+    if (!isRemoteHarness(env) && !isCodexCloud(env) && env.PATHSAYER_SHIP !== '1') return { outcome: 'skip_local_capture' };
+    say('no Pathsayer server is set for this environment (its setup line names one); transcripts are not being captured.');
+    return { outcome: 'no_server' };
+  }
   // ── a RUN session (2026-09-23): bound to a constellation run by its first prompt and
   //    not yet finished. Its Stop saves, ships and asks; its SessionEnd ships the tail. The
   //    per-session state is the hook's own (lib/task-run.mjs); nothing here reads the harness's flags.

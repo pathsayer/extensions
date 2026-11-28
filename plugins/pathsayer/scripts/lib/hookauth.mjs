@@ -16,22 +16,24 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, statSync, c
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 
-/** Origin precedence: PATHSAYER_ORIGIN > legacy PATHSAYER_BASE (the named migration) > the
- *  plugin's BAKED default. Hooks never guess from ambient state beyond these. */
-export function resolveOrigin({ baked }) {
+/** The server an install named, or none: PATHSAYER_ORIGIN > legacy PATHSAYER_BASE (the named
+ *  migration) > the origin file. The plugin carries NO server of its own (2026-11-27): with none of
+ *  these the answer is null, never a built-in default. Hooks never guess from ambient state beyond
+ *  these — the tray's files are read by lib/shipper.mjs, which asks this only where no tray ships. */
+export function resolveOrigin({ home = homedir() } = {}) {
   const fromEnv = process.env.PATHSAYER_ORIGIN || process.env.PATHSAYER_BASE;
   if (fromEnv) return fromEnv;
-  // 2026-09-17 — THE ORIGIN FILE, below the variables and above the baked default: a cloud
-  // environment cannot set the session's environment, so the hosted install script (the website's
-  // /install/claude-code-cloud, run by the environment's one setup-script line) writes
-  // $HOME/.config/pathsayer/origin when it is given a non-default origin (dev). Resolved from
-  // homedir() exactly as trayTokenPath is — the two files live side by side. A missing, empty or
-  // malformed file is the baked default; the variables above stay the laptop's override.
+  // 2026-09-17 — THE ORIGIN FILE: a cloud environment cannot set the session's environment, so the
+  // hosted install script (the website's /install/claude-code-cloud and /install/codex-cloud, run by
+  // the environment's one setup-script line) writes $HOME/.config/pathsayer/origin — since
+  // 2026-11-27 always, naming the server it was set up for (it was written only for a non-default
+  // one while the plugin carried a default). Resolved from homedir() exactly as trayTokenPath is —
+  // the two files live side by side. A missing, empty or malformed file is none.
   try {
-    const fromFile = readFileSync(join(homedir(), '.config', 'pathsayer', 'origin'), 'utf8').trim();
+    const fromFile = readFileSync(join(home, '.config', 'pathsayer', 'origin'), 'utf8').trim();
     if (/^https?:\/\/[^\s/]+$/i.test(fromFile)) return fromFile;
-  } catch { /* no origin file — the common case */ }
-  return baked;
+  } catch { /* no origin file */ }
+  return null;
 }
 
 /** The crawl home — /home/claude when its .claude exists, else os home. THE CONTAINER QUIRK
@@ -104,7 +106,7 @@ export function detectHarness(env, payload = {}) {
   if (env.PATHSAYER_ENTRYPOINT_CLAUDE_CODE && entry === env.PATHSAYER_ENTRYPOINT_CLAUDE_CODE) return { harness: 'claude-code' };
   if (entry === 'cli') return { harness: 'claude-code' };
   // 'claude-desktop' = the Claude desktop app's Code tab — the same harness on the same machine as
-  // `cli`, not a new surface. Measured 2026-09-10 (Cameron, Windows): unknown here, his desktop
+  // `cli`, not a new surface. Measured 2026-09-10 (Casey, Windows): unknown here, his desktop
   // sessions never minted and sent no plugin header, so they served on a CLI-minted bearer and were
   // invisible on /admin.
   if (entry === 'claude-desktop') return { harness: 'claude-code' };

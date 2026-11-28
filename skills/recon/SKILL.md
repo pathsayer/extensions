@@ -504,4 +504,4 @@ provenance for writes.
 
 ---
 
-*recon skill v1.0.20261107.2*
+*recon skill v1.0.20261127.6*

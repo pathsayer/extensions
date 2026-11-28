@@ -23,20 +23,19 @@
 //    tray's file or the variable; a hook's cached bearer is the hooks' own business.
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveOrigin, peekBearer, heldSecrets, detectHarness, isCodexCloud } from './lib/hookauth.mjs';
+import { peekBearer, heldSecrets, detectHarness, isCodexCloud } from './lib/hookauth.mjs';
+import { shipperFor, trayFiles } from './lib/shipper.mjs';
 import { maskExactString } from './lib/mask.mjs';
 import { displayNameOf, rootOf } from './lib/checkout.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** The plugin's baked origin — generated at build (lib/origin.mjs); source-tree runs fall back to
- *  prod, which the rig's env pins override anyway. */
-async function bakedOrigin() {
-  try { return (await import('./lib/origin.mjs')).BAKED_ORIGIN; } catch { return 'https://pathsayer.com'; }
-}
+// (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its
+// own — each message's server is the shipper of the folder it came from, lib/shipper.mjs.)
 function pluginVersion() {
   try { return String(JSON.parse(readFileSync(join(HERE, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version ?? '0'); } catch { return '0'; }
 }
@@ -44,7 +43,12 @@ function pluginVersion() {
 /** The one line a person reads when nothing arms this machine — the mint hook's, word for word. */
 export const NOT_SIGNED_IN =
   'Pathsayer: this machine is not signed in. Install and sign in to the Pathsayer tray, ' +
-  'or set PATHSAYER_TOKEN from "Connect Cloud Device" on pathsayer.com/app.';
+  'or set PATHSAYER_TOKEN from "Connect Cloud Device" in the Pathsayer web app.';
+
+/** 2026-11-27 — the line a tool call answers when a tray is signed in but none ships this repo: the
+ *  call goes nowhere (a session nothing ships makes no request), and the person learns why. */
+export const NOT_SHARED =
+  'Pathsayer: this repo is not shared from this machine. Share it from the Pathsayer tray, or from Devices in the web app.';
 
 /** Codex's MCP client, by the name its `initialize` carries — the stripped environment it hands a
  *  stdio server names no harness (detectHarness reads nothing there). */
@@ -76,7 +80,6 @@ export function sseMessages(text) {
 }
 
 async function main() {
-  const origin = resolveOrigin({ baked: await bakedOrigin() });
   let harness = detectHarness(process.env, {}).harness;
   // once, and LAZILY — on the first forwarded message, never before `initialize` is answered (its budget
   // is under 100 ms and the root costs a few git calls, O(history) the first time in a repo)
@@ -110,9 +113,43 @@ async function main() {
   const write = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
   const errorFor = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
+  // 2026-11-27 — WHERE A MESSAGE GOES: the server of the tray that ships the folder it came from
+  // (lib/shipper.mjs) — the session's folder under Claude Code, the call's `sandboxCwd` under Codex —
+  // with the harness's own folder as the tray's tree. A pinned PATHSAYER_ORIGIN, a cloud environment and
+  // an older tray's file answer the same way they always did. Memoized per folder for the process.
+  const configDir = () => (codex ? process.env.CODEX_HOME || join(homedir(), '.codex') : process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+  const sessionHarness = () => harness ?? (codex ? 'codex' : 'claude-code');
+  const shippedAt = new Map(); // folder → origin | null
+  const shipperAt = (dir) => {
+    if (!shippedAt.has(dir)) shippedAt.set(dir, shipperFor({ configDir: configDir(), cwd: dir, harness: sessionHarness() }).origin ?? null);
+    return shippedAt.get(dir);
+  };
+  const callDir = (msg) => {
+    if (!codex) return process.cwd();
+    const raw = msg?.params?._meta?.[SANDBOX_STATE]?.sandboxCwd;
+    if (typeof raw !== 'string' || !raw) return null;
+    if (!raw.startsWith('file:')) return raw;
+    try { return fileURLToPath(raw); } catch { return null; }
+  };
+  /** The folder-free answer: a pinned origin, a cloud environment, or an older tray's file. */
+  const unplaced = () => shipperFor({ configDir: configDir(), root: null, harness: sessionHarness() }).origin ?? null;
+  /** A tool call's server: its folder's shipper; with no folder, the folder-free answer. */
+  const originForCall = (msg) => { const dir = callDir(msg); return dir ? shipperAt(dir) : unplaced(); };
+  /** Any other message (tools/list …) carries no session content: the session folder's shipper when
+   *  there is one, else the newest signed-in tray that ships anything, else the folder-free answer. */
+  const originForOther = (msg) => {
+    const dir = callDir(msg);
+    const at = dir ? shipperAt(dir) : null;
+    if (at) return at;
+    const listing = trayFiles().filter((f) => Array.isArray(f.ships) && f.ships.length > 0).sort((a, b) => (a.minted_at < b.minted_at ? 1 : a.minted_at > b.minted_at ? -1 : 0));
+    return listing[0]?.origin ?? unplaced();
+  };
+  /** Nothing to send to: signed in somewhere but not shared here, or not signed in at all. */
+  const nowhereLine = () => (trayFiles().length > 0 ? NOT_SHARED : NOT_SIGNED_IN);
+
   let clientInit = null; // the client's initialize params — replayed upstream
-  let upstream = null; // { token, sessionId } once established
-  let establishing = null; // single-flight
+  const upstreams = new Map(); // origin → { token, sessionId } once established
+  const establishing = new Map(); // origin → single-flight
 
   const headersFor = (tok, sessionId, place) => ({
     'content-type': 'application/json',
@@ -133,8 +170,8 @@ async function main() {
     ...(place.root === null && place.display ? { 'x-pathsayer-repo-display': place.display } : {}),
   });
 
-  /** One upstream POST. Returns { status, messages, sessionId }. */
-  async function post(msg, tok, sessionId, timeoutMs) {
+  /** One upstream POST to `origin`. Returns { status, messages, sessionId }. */
+  async function post(origin, msg, tok, sessionId, timeoutMs) {
     const res = await fetch(`${origin}/local-mcp`, {
       // the mask (2026-09-17): the model's own arguments go out as ONE serialized body, masked; the bearer header never is
       method: 'POST', headers: headersFor(tok, sessionId, placeFor(msg)), body: maskExactString(JSON.stringify(withoutSandboxState(msg)), heldSecrets({ origin })), signal: AbortSignal.timeout(timeoutMs),
@@ -150,20 +187,23 @@ async function main() {
     return { status: res.status, messages, sessionId: sid };
   }
 
-  /** (Re)establish the upstream under `tok` — the replayed initialize, then initialized. */
-  async function ensureUpstream(tok) {
+  /** (Re)establish `origin`'s upstream under `tok` — the replayed initialize, then initialized. One per
+   *  server (2026-11-27: under Codex one process can carry calls for two trays' servers). */
+  async function ensureUpstream(origin, tok) {
     const key = tok?.token ?? null;
-    if (upstream && upstream.token === key) return upstream;
-    if (establishing) { await establishing; if (upstream && upstream.token === key) return upstream; }
-    establishing = (async () => {
-      const init = await post({ jsonrpc: '2.0', id: 'ps-init', method: 'initialize', params: clientInit ?? DEFAULT_INIT }, tok, null, 20_000);
+    const have = () => { const u = upstreams.get(origin); return u && u.token === key ? u : null; };
+    if (have()) return have();
+    if (establishing.has(origin)) { await establishing.get(origin); if (have()) return have(); }
+    const run = (async () => {
+      const init = await post(origin, { jsonrpc: '2.0', id: 'ps-init', method: 'initialize', params: clientInit ?? DEFAULT_INIT }, tok, null, 20_000);
       if (init.status === 401) throw Object.assign(new Error('unauthenticated'), { status: 401 });
       if (init.status >= 400) throw new Error(`Pathsayer is unreachable (initialize answered ${init.status})`);
-      await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, tok, init.sessionId, 20_000).catch(() => undefined);
-      upstream = { token: key, sessionId: init.sessionId };
+      await post(origin, { jsonrpc: '2.0', method: 'notifications/initialized' }, tok, init.sessionId, 20_000).catch(() => undefined);
+      upstreams.set(origin, { token: key, sessionId: init.sessionId });
     })();
-    try { await establishing; } finally { establishing = null; }
-    return upstream;
+    establishing.set(origin, run);
+    try { await run; } finally { establishing.delete(origin); }
+    return upstreams.get(origin);
   }
 
   async function handle(msg) {
@@ -172,7 +212,8 @@ async function main() {
     const isRequest = msg.id !== undefined && msg.id !== null;
     if (msg.method === 'initialize') {
       clientInit = msg.params ?? null;
-      upstream = null; // a new client conversation — the upstream is told on the first real message
+      upstreams.clear(); // a new client conversation — each upstream is told on its first real message
+      shippedAt.clear();
       codex = msg.params?.clientInfo?.name === CODEX_CLIENT;
       // an explicit PATHSAYER_HARNESS (forwarded by the Codex entry) still wins; else Codex — and Codex
       // Cloud when the entry forwarded the cloud's originator (2026-09-21)
@@ -186,14 +227,25 @@ async function main() {
     }
     if (msg.method === 'notifications/initialized') return; // replayed when the upstream is established
     if (msg.method === 'ping' && isRequest) { write({ jsonrpc: '2.0', id: msg.id, result: {} }); return; }
+    const isCall = msg.method === 'tools/call';
+    const origin = isCall ? originForCall(msg) : originForOther(msg);
+    if (!origin) {
+      // 2026-11-27 — nothing ships this folder: no request; the call answers why, the listing is empty
+      if (!isRequest) return;
+      if (isCall) write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: nowhereLine() }] } });
+      else if (msg.method === 'tools/list') write({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } });
+      else if (msg.method === 'resources/list') write({ jsonrpc: '2.0', id: msg.id, result: { resources: [] } });
+      else write(errorFor(msg.id, -32001, nowhereLine()));
+      return;
+    }
     const tok = peekBearer({ origin });
-    if (msg.method === 'tools/call' && !tok) {
+    if (isCall && !tok) {
       write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: NOT_SIGNED_IN }] } });
       return;
     }
     let up;
     try {
-      up = await ensureUpstream(tok);
+      up = await ensureUpstream(origin, tok);
     } catch (e) {
       if (!isRequest) return;
       if (e?.status === 401) {
@@ -205,10 +257,10 @@ async function main() {
       return;
     }
     // a tool call may take seconds (a walk); the rest is sub-second — one generous budget
-    const r = await post(msg, tok, up.sessionId, 120_000);
+    const r = await post(origin, msg, tok, up.sessionId, 120_000);
     if (!isRequest) return;
     if (r.status === 401) {
-      upstream = null;
+      upstreams.delete(origin);
       if (msg.method === 'tools/call') write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: NOT_SIGNED_IN }] } });
       else write(errorFor(msg.id, -32001, NOT_SIGNED_IN));
       return;

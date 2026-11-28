@@ -48,7 +48,8 @@
 // nothing to commit) is silence — a commit is never served as if its summary were code.
 import { dirname } from 'node:path';
 
-import { resolveOrigin, getBearer, dropBearer, readEpoch, bumpEpoch, detectHarness, heldSecrets } from './lib/hookauth.mjs';
+import { getBearer, dropBearer, readEpoch, bumpEpoch, detectHarness, heldSecrets, isCodexCloud, isRemoteHarness } from './lib/hookauth.mjs';
+import { shipperFor } from './lib/shipper.mjs';
 import { maskExactString } from './lib/mask.mjs';
 import { git, branchOf, rootOf, rootStateOf, displayNameOf, toplevelOf } from './lib/checkout.mjs';
 export { branchOf, rootOf, toplevelOf };
@@ -77,11 +78,8 @@ function repoFieldsOf(cwd) {
   return { root_known: false, ...(display ? { repo_display: display } : {}) };
 }
 
-/** The plugin's baked origin (build-generated); source-tree runs (the rig) fall back to
- *  prod, which the rig's PATHSAYER_ORIGIN pin overrides anyway. */
-async function bakedOrigin() {
-  try { return (await import('./lib/origin.mjs')).BAKED_ORIGIN; } catch { return 'https://pathsayer.com'; }
-}
+// (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its
+// own — the session's shipper names it, lib/shipper.mjs.)
 
 /** x-pathsayer-plugin: `<harness>/<version>` — the build stamp from the plugin's own
  *  plugin.json (build.mjs writes it), the harness from the same detector that anchors shipping.
@@ -417,7 +415,29 @@ async function main() {
   const payload = await readStdin().catch(() => ({}));
   const lane = shapeOf(payload);
   if (!lane) return; // an event or tool this adapter has no behavior for — silence
-  const origin = resolveOrigin({ baked: await bakedOrigin() });
+  // 2026-11-27 — the session's hooks go where its transcript goes: the server of the tray that ships
+  // it (lib/shipper.mjs). Nothing ships it → no request on any lane, no line, no directive.
+  const shipper = shipperFor({
+    transcriptPath: typeof payload.transcript_path === 'string' && payload.transcript_path ? payload.transcript_path : null,
+    cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
+    harness: detectHarness(process.env, payload).harness,
+  });
+  if (!shipper.origin) return;
+  // In a cloud environment the plugin is its own shipper: its sharing admits the session or not, and
+  // until it has said so nothing is sent (ship.mjs cloudConsent — one bytes-free declaration per
+  // session, at its start or its first fire). Refused: the first prompt says so once to the person.
+  if (isRemoteHarness(process.env) || isCodexCloud(process.env)) { // however its server was named (an older environment sets PATHSAYER_ORIGIN)
+    const { cloudConsent, markConsentTold } = await import('./ship.mjs');
+    const c = await cloudConsent(payload, process.env);
+    if (c.state !== 'admitted') {
+      if (c.state === 'refused' && lane === 'prompt' && !c.told) {
+        markConsentTold(c.ctx);
+        process.stdout.write(JSON.stringify({ systemMessage: 'Pathsayer: sharing is not enabled for this cloud environment and repo, so nothing is sent. Turn it on from the cloud device\'s Sharing settings in the Pathsayer web app.' }));
+      }
+      return;
+    }
+  }
+  const origin = shipper.origin;
   const sessionId = (typeof payload.session_id === 'string' && payload.session_id) || 'default';
   if (lane === 'epoch') {
     const ev = payload.hook_event_name;
@@ -515,7 +535,7 @@ async function main() {
   process.stdout.write(JSON.stringify(body)); // the envelope, verbatim — the parity contract
 }
 
-// A hook ends by RETURNING, never by process.exit (2026-09-10, Cameron, Windows): on Node 24.15.0
+// A hook ends by RETURNING, never by process.exit (2026-09-10, Casey, Windows): on Node 24.15.0
 // for Windows a fetch() followed by an exit call trips libuv at teardown (`!(handle->flags &
 // UV_HANDLE_CLOSING)`, exit 0xC0000409) after the envelope was already written — every fire on
 // every lane reported as failed. exitCode + a drained loop exits 0 on every Node; the drain pin in
