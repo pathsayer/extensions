@@ -15,7 +15,7 @@
 //    the mint hook shows the user — never an error, never a hang.
 //  - the upstream is (re)established under the current token: the client's `initialize` replayed
 //    with the bearer, then `notifications/initialized`; a token that appears or changes mid-session
-//    (the tray signs in) re-establishes it. A session id the upstream issues is carried; the
+//    (the tray signs in) re-establishes it, and one the tray renewed for the same person does not. A session id the upstream issues is carried; the
 //    stateless transport issues none.
 //  - an SSE-framed answer is unwrapped into JSON-RPC lines; JSON answers pass through.
 //  - a 401 on a forwarded message answers the plain line (a call) or an error (anything else) and
@@ -27,9 +27,9 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { peekBearer, heldSecrets, detectHarness, isCodexCloud } from './lib/hookauth.mjs';
+import { peekBearer, heldSecrets, detectHarness, hasRunOut, isCodexCloud, sendHeaders, signInOf } from './lib/hookauth.mjs';
 import { shipperFor, trayFiles } from './lib/shipper.mjs';
-import { maskExactString } from './lib/mask.mjs';
+import { maskString } from './lib/mask.mjs';
 import { displayNameOf, rootOf } from './lib/checkout.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -44,6 +44,11 @@ function pluginVersion() {
 export const NOT_SIGNED_IN =
   'Pathsayer: this machine is not signed in. Install and sign in to the Pathsayer tray, ' +
   'or set PATHSAYER_TOKEN from "Connect Cloud Device" in the Pathsayer web app.';
+
+/** The token has run out and the tray has not put the next one in its file yet: a laptop just awake, for up to half a minute
+ *  (2026-12-26). A tray that is not running looks the same from here, so the line says where to look if it lasts. */
+export const RECONNECTING =
+  'Pathsayer: reconnecting. Try again in a few seconds. If this lasts, check that the Pathsayer tray is running and signed in.';
 
 /** 2026-11-27 — the line a tool call answers when a tray is signed in but none ships this repo: the
  *  call goes nowhere (a session nothing ships makes no request), and the person learns why. */
@@ -148,13 +153,13 @@ async function main() {
   const nowhereLine = () => (trayFiles().length > 0 ? NOT_SHARED : NOT_SIGNED_IN);
 
   let clientInit = null; // the client's initialize params — replayed upstream
-  const upstreams = new Map(); // origin → { token, sessionId } once established
+  const upstreams = new Map(); // origin → { signIn, sessionId } once established
   const establishing = new Map(); // origin → single-flight
 
-  const headersFor = (tok, sessionId, place) => ({
+  const headersFor = (origin, tok, sessionId, place) => ({
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
-    ...(tok?.token ? { authorization: `Bearer ${tok.token}` } : {}), // the cloud rung (source remote) sends bare
+    ...sendHeaders(tok, origin), // the cloud rung (source remote) sends bare
     ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
     ...(harness ? { 'x-pathsayer-harness': harness } : {}),
     'x-pathsayer-plugin-version': pluginVersion(),
@@ -174,7 +179,7 @@ async function main() {
   async function post(origin, msg, tok, sessionId, timeoutMs) {
     const res = await fetch(`${origin}/local-mcp`, {
       // the mask (2026-09-17): the model's own arguments go out as ONE serialized body, masked; the bearer header never is
-      method: 'POST', headers: headersFor(tok, sessionId, placeFor(msg)), body: maskExactString(JSON.stringify(withoutSandboxState(msg)), heldSecrets({ origin })), signal: AbortSignal.timeout(timeoutMs),
+      method: 'POST', headers: headersFor(origin, tok, sessionId, placeFor(msg)), body: maskString(JSON.stringify(withoutSandboxState(msg)), heldSecrets({ origin })), signal: AbortSignal.timeout(timeoutMs),
     });
     const sid = res.headers.get('mcp-session-id') ?? sessionId ?? null;
     const type = res.headers.get('content-type') ?? '';
@@ -190,8 +195,8 @@ async function main() {
   /** (Re)establish `origin`'s upstream under `tok` — the replayed initialize, then initialized. One per
    *  server (2026-11-27: under Codex one process can carry calls for two trays' servers). */
   async function ensureUpstream(origin, tok) {
-    const key = tok?.token ?? null;
-    const have = () => { const u = upstreams.get(origin); return u && u.token === key ? u : null; };
+    const key = signInOf(tok?.token); // a renewed Homestead token is the same sign-in, and goes on with its session
+    const have = () => { const u = upstreams.get(origin); return u && u.signIn === key ? u : null; };
     if (have()) return have();
     if (establishing.has(origin)) { await establishing.get(origin); if (have()) return have(); }
     const run = (async () => {
@@ -199,11 +204,25 @@ async function main() {
       if (init.status === 401) throw Object.assign(new Error('unauthenticated'), { status: 401 });
       if (init.status >= 400) throw new Error(`Pathsayer is unreachable (initialize answered ${init.status})`);
       await post(origin, { jsonrpc: '2.0', method: 'notifications/initialized' }, tok, init.sessionId, 20_000).catch(() => undefined);
-      upstreams.set(origin, { token: key, sessionId: init.sessionId });
+      upstreams.set(origin, { signIn: key, sessionId: init.sessionId });
     })();
     establishing.set(origin, run);
     try { await run; } finally { establishing.delete(origin); }
     return upstreams.get(origin);
+  }
+
+  /** `msg` to `origin` under `tok`, on its upstream. A 401 from either is `{ status: 401 }`, and forgets the upstream. */
+  async function send(origin, msg, tok) {
+    try {
+      const up = await ensureUpstream(origin, tok);
+      // a tool call may take seconds (a walk); the rest is sub-second — one generous budget
+      const r = await post(origin, msg, tok, up.sessionId, 120_000);
+      if (r.status === 401) upstreams.delete(origin);
+      return r;
+    } catch (e) {
+      if (e?.status === 401) return { status: 401, messages: [] };
+      throw e;
+    }
   }
 
   async function handle(msg) {
@@ -239,32 +258,28 @@ async function main() {
       return;
     }
     const tok = peekBearer({ origin });
-    if (isCall && !tok) {
-      write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: NOT_SIGNED_IN }] } });
-      return;
-    }
-    let up;
-    try {
-      up = await ensureUpstream(origin, tok);
-    } catch (e) {
+    /** what a person reads: a call's answer, or the error of anything else */
+    const plainly = (line) => {
       if (!isRequest) return;
-      if (e?.status === 401) {
-        if (msg.method === 'tools/call') write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: NOT_SIGNED_IN }] } });
-        else write(errorFor(msg.id, -32001, NOT_SIGNED_IN));
-        return;
+      if (isCall) write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: line }] } });
+      else write(errorFor(msg.id, -32001, line));
+    };
+    if (isCall && !tok) return plainly(NOT_SIGNED_IN);
+    if (hasRunOut(tok)) return plainly(RECONNECTING);
+    let r;
+    try {
+      r = await send(origin, msg, tok);
+      if (r.status === 401) {
+        // the tray can renew the token while it is on its way: once more with the one it holds now, if that is another
+        const next = peekBearer({ origin });
+        if (next?.token && next.token !== tok?.token && !hasRunOut(next)) r = await send(origin, msg, next);
       }
-      write(errorFor(msg.id, -32603, e?.message ?? String(e)));
+    } catch (e) {
+      if (isRequest) write(errorFor(msg.id, -32603, e?.message ?? String(e)));
       return;
     }
-    // a tool call may take seconds (a walk); the rest is sub-second — one generous budget
-    const r = await post(origin, msg, tok, up.sessionId, 120_000);
     if (!isRequest) return;
-    if (r.status === 401) {
-      upstreams.delete(origin);
-      if (msg.method === 'tools/call') write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: NOT_SIGNED_IN }] } });
-      else write(errorFor(msg.id, -32001, NOT_SIGNED_IN));
-      return;
-    }
+    if (r.status === 401) return plainly(NOT_SIGNED_IN);
     if (r.status >= 400 || r.messages.length === 0) {
       write(errorFor(msg.id, -32603, `Pathsayer answered ${r.status}${r.messages.length === 0 ? ' with no message' : ''}`));
       return;

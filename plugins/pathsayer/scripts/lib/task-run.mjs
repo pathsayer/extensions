@@ -162,7 +162,9 @@ export function renderTask(task) {
   return lines.join('\n');
 }
 
-const jsonHeaders = (headers) => ({ ...headers, 'content-type': 'application/json', connection: 'close' });
+/** `headers`: an object, or a function asked at each request (a token can be renewed while a stop ask waits). */
+const current = (headers) => (typeof headers === 'function' ? headers() : headers);
+const jsonHeaders = (headers) => ({ ...current(headers), 'content-type': 'application/json', connection: 'close' });
 const drain = (res) => res.text().catch(() => '');
 
 /** The handshake: POST /local-ingest/task-run/handshake. Resolves to the server's answer
@@ -186,7 +188,7 @@ export async function handshake({ origin, headers, taskRunId, sessionId, cwd, ha
 /** GET /local-ingest/bundle?key= — the bytes, or null. */
 export async function fetchBundle({ origin, headers, key, fetchImpl = fetch, timeoutMs = 20_000 }) {
   try {
-    const res = await fetchImpl(`${origin}/local-ingest/bundle?key=${encodeURIComponent(key)}`, { headers: { ...headers, connection: 'close' }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(`${origin}/local-ingest/bundle?key=${encodeURIComponent(key)}`, { headers: { ...current(headers), connection: 'close' }, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) { await drain(res); return null; }
     return Buffer.from(await res.arrayBuffer());
   } catch { return null; }

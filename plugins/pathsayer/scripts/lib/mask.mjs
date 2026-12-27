@@ -45,3 +45,33 @@ export function maskExactString(text, secrets) {
   for (const s of list(secrets)) if (out.includes(s)) out = out.split(s).join('*'.repeat(s.length));
   return out;
 }
+
+// ── a Homestead's tokens (2026-12-26) ───────────────────────────────────────────────────────
+// There the credential is a signed token (three base64url parts) that is renewed every few minutes, so one this machine no
+// longer holds can still be in a transcript. A held one stands for every token of its issuer; what is masked is then the
+// same whichever is held, and so is the hash of the file's first 4 KB. A token Pathsayer made stands for itself alone.
+// The tray masks by the same rule (crawler mask.rs).
+
+const SIGNED = /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+
+/** What a signed token says of itself, unchecked; null when `token` is not one. */
+export function claimsIn(token) {
+  if (typeof token !== 'string' || token.split('.').length !== 3) return null;
+  try { const c = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')); return c && typeof c === 'object' ? c : null; } catch { return null; }
+}
+
+/** `text` with every held secret, and every token of a held one's issuer, written over with '*'. */
+export function maskString(text, secrets) {
+  const issuers = new Set(list(secrets).map((s) => claimsIn(s)?.iss).filter((i) => typeof i === 'string' && i !== ''));
+  const out = maskExactString(text, secrets);
+  return issuers.size === 0 ? out : out.replace(SIGNED, (t) => (issuers.has(claimsIn(t)?.iss) ? '*'.repeat(t.length) : t));
+}
+
+/** The same over bytes. A token is plain ASCII, so the bytes are read one to a character and no position moves. */
+export function mask(bytes, secrets) {
+  const out = maskExact(bytes, secrets);
+  if (!out || out.length === 0 || !list(secrets).some((s) => claimsIn(s) !== null)) return out;
+  const text = Buffer.from(out.buffer, out.byteOffset, out.byteLength).toString('latin1');
+  const masked = maskString(text, secrets);
+  return masked === text ? out : Buffer.from(masked, 'latin1');
+}

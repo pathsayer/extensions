@@ -48,9 +48,9 @@
 // nothing to commit) is silence — a commit is never served as if its summary were code.
 import { dirname } from 'node:path';
 
-import { getBearer, dropBearer, readEpoch, bumpEpoch, detectHarness, heldSecrets, isCodexCloud, isRemoteHarness } from './lib/hookauth.mjs';
+import { getBearer, dropBearer, readEpoch, bumpEpoch, detectHarness, hasRunOut, heldSecrets, isCodexCloud, isRemoteHarness, sendHeaders } from './lib/hookauth.mjs';
 import { shipperFor } from './lib/shipper.mjs';
-import { maskExactString } from './lib/mask.mjs';
+import { maskString } from './lib/mask.mjs';
 import { git, branchOf, rootOf, rootStateOf, displayNameOf, toplevelOf } from './lib/checkout.mjs';
 export { branchOf, rootOf, toplevelOf };
 import { healQuietly } from './lib/self-heal.mjs'; // a frozen session runs current code: forward the older builds beside this one
@@ -383,7 +383,7 @@ async function taskRunPrompt(payload, ctx) {
     if (!st?.task_run_id || st.bound === true || st.refused === true) return null;
     const tok = await getBearer({ origin: ctx.origin, sessionId: ctx.sessionId });
     if (!tok || (!tok.token && tok.source !== 'remote')) return null;
-    const headers = tok.token ? { authorization: `Bearer ${tok.token}` } : {};
+    const headers = sendHeaders(tok, ctx.origin);
     const harness = taskRunHarnessOf(process.env, payload);
     const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
     const r = await handshake({ origin: ctx.origin, headers, taskRunId: st.task_run_id, sessionId: ctx.sessionId, cwd, harness });
@@ -471,6 +471,7 @@ async function main() {
   // not armed yet — the mint hook arms; the next fire serves. The cloud rung (source remote) has no
   // token of its own and sends BARE: the environment's proxy attaches the credential.
   if (!tok || (!tok.token && tok.source !== 'remote')) return fallback();
+  if (hasRunOut(tok)) return fallback(); // 2026-12-26 — a laptop just awake: the tray has the next one in a moment
   fire.epoch = readEpoch({ origin, sessionId }); // S3-B: the client-declared counter rides every serve
   let body = null;
   let suffix = ''; // hoisted: the notice stamp below reads what this fire declared
@@ -483,10 +484,10 @@ async function main() {
     const tag = pluginTag(process.env, payload, await bakedPluginVersion(), suffix);
     const res = await fetch(`${origin}/api/recon`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(tok.token ? { authorization: `Bearer ${tok.token}` } : {}), ...(tag ? { 'x-pathsayer-plugin': tag } : {}) },
+      headers: { 'content-type': 'application/json', ...sendHeaders(tok, origin), ...(tag ? { 'x-pathsayer-plugin': tag } : {}) },
       // the mask (2026-09-17): the ONE serialized body is masked at the door — output, query,
       // code_spans and the diff in one pass; the bearer header above is never masked
-      body: maskExactString(JSON.stringify(fire), heldSecrets({ origin })),
+      body: maskString(JSON.stringify(fire), heldSecrets({ origin })),
       // a walk is seconds, not the serve's sub-second (measured 2026-09-01: 0.4–0.6 s warm on
       // 37–53 nodes after the speed fixes; the absence miner and a large diff can add more)
       signal: AbortSignal.timeout(commit ? 25_000 : 7000),

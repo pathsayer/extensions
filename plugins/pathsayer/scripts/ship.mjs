@@ -34,9 +34,9 @@ import { createHash } from 'node:crypto';
 import { join, dirname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveOrigin, peekBearer, heldSecrets, detectHarness, isRemoteHarness, isCodexCloud, stateDir } from './lib/hookauth.mjs';
+import { resolveOrigin, peekBearer, sendHeaders, heldSecrets, detectHarness, isRemoteHarness, isCodexCloud, stateDir } from './lib/hookauth.mjs';
 import { displayNameOf, rootStateOf, toplevelOf } from './lib/checkout.mjs';
-import { maskExact } from './lib/mask.mjs';
+import { mask } from './lib/mask.mjs';
 // 2026-09-23 — a session in a constellation RUN: the Stop hook is ONE script, this one, grown
 // (Claude runs every hook for an event at once, so "save, then ask" as two entries would have no
 // order): the save (commit if dirty, bundle from the start ref, PUT), the transcript delta — on a
@@ -251,11 +251,11 @@ export async function cloudConsent(payload, env = process.env) {
     // (a session's first SessionStart) is the empty stream
     let buf = Buffer.alloc(0);
     const transcript = typeof payload.transcript_path === 'string' && payload.transcript_path ? payload.transcript_path : null;
-    if (transcript) { try { buf = maskExact(readFileSync(transcript), heldSecrets({ origin })); } catch { /* not written yet */ } }
+    if (transcript) { try { buf = mask(readFileSync(transcript), heldSecrets({ origin })); } catch { /* not written yet */ } }
     const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
     const place = anchorFor(headCwdOf(buf) ?? cwd); // the courier's anchor rule: the session's own head cwd first
     const body = consentDeclaration({ sessionId, harness: codexCloud ? CODEX_CLOUD_HARNESS : CLOUD_HARNESS, anchor: place.anchor, rootKnown: place.rootKnown, buf });
-    const res = await post(`${origin}/local-ingest/reconcile`, { ...(bearer.token ? { authorization: `Bearer ${bearer.token}` } : {}), 'content-type': 'application/json' }, JSON.stringify(body), 'POST');
+    const res = await post(`${origin}/local-ingest/reconcile`, { ...sendHeaders(bearer, origin), 'content-type': 'application/json' }, JSON.stringify(body), 'POST');
     if (!res.ok) { await drain(res); return { ...unknown, ctx }; }
     const rec = await res.json().catch(() => null);
     if (!rec || typeof rec !== 'object') return { ...unknown, ctx };
@@ -308,7 +308,7 @@ export async function ship(payload, env = process.env) {
     say('no credential for this environment — set PATHSAYER_TOKEN (from /link on Home) in the environment\'s variables; transcripts are not being captured.');
     return { outcome: 'no_token' };
   }
-  const authHeaders = bearer.token ? { authorization: `Bearer ${bearer.token}` } : {};
+  const authHeaders = () => sendHeaders(peekBearer({ origin }) ?? bearer, origin); // asked at each request: a long ship outlives a Homestead token
 
   // ── the run's SAVE (2026-09-23), before anything ships: commit if dirty, bundle from the
   //    start ref recorded at SessionStart, PUT to the bundle door with the same credential. A
@@ -323,7 +323,7 @@ export async function ship(payload, env = process.env) {
         const envelope = { session_id: sessionId, task_run_id: att.task_run_id, base: att.start_ref ?? null, head: s.head, harness: shipAs, cwd };
         let br;
         try {
-          br = await post(`${origin}/local-ingest/bundle`, { ...authHeaders, 'x-pathsayer-bundle': b64urlJson(envelope), 'content-type': 'application/octet-stream' }, s.bytes, 'PUT');
+          br = await post(`${origin}/local-ingest/bundle`, { ...authHeaders(), 'x-pathsayer-bundle': b64urlJson(envelope), 'content-type': 'application/octet-stream' }, s.bytes, 'PUT');
         } catch (e) { run.bundle_error = `transport: ${String(e?.message ?? e)}`; }
         if (br) {
           const body = await br.json().catch(() => ({}));
@@ -365,7 +365,7 @@ export async function ship(payload, env = process.env) {
   const secrets = heldSecrets({ origin });
   for (const f of files) {
     let buf;
-    try { buf = maskExact(readFileSync(f), secrets); } catch { continue; }
+    try { buf = mask(readFileSync(f), secrets); } catch { continue; }
     const eof = alignedEof(buf);
     if (eof === 0) continue; // no complete line yet — hold
     const ident = codex ? codexIdentityOf(projectsDir, f, buf) : identityOf(projectsDir, f);
@@ -393,7 +393,7 @@ export async function ship(payload, env = process.env) {
     // ── declare (the facts wire): what this VM holds, never `full`
     let res;
     try {
-      res = await post(`${origin}/local-ingest/reconcile`, { ...authHeaders, 'content-type': 'application/json' }, JSON.stringify({
+      res = await post(`${origin}/local-ingest/reconcile`, { ...authHeaders(), 'content-type': 'application/json' }, JSON.stringify({
         protocol_version: RECONCILE_PROTOCOL_FACTS,
         device_id: 'cloud', // the schema wants a name; the door scopes the device from the token, never this
         account_id: '',
@@ -477,7 +477,7 @@ export async function ship(payload, env = process.env) {
         };
         let cr;
         try {
-          cr = await post(`${origin}/local-ingest/chunk`, { ...authHeaders, 'x-pathsayer-ingest': b64urlJson(envelope), 'content-type': 'application/octet-stream' }, gz, 'PUT');
+          cr = await post(`${origin}/local-ingest/chunk`, { ...authHeaders(), 'x-pathsayer-ingest': b64urlJson(envelope), 'content-type': 'application/octet-stream' }, gz, 'PUT');
         } catch (e) {
           say(`could not reach ${origin} to ship this session (${String(e?.message ?? e)}); it will retry on the next turn.`);
           return { outcome: 'transport_error', shipped };

@@ -15,6 +15,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, statSync, chmodSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
+import { claimsIn } from './mask.mjs';
 
 /** The server an install named, or none: PATHSAYER_ORIGIN > legacy PATHSAYER_BASE (the named
  *  migration) > the origin file. The plugin carries NO server of its own (2026-11-27): with none of
@@ -251,6 +252,35 @@ function remoteBearer({ origin }) {
  *  (it never mints; a hook redeems through getBearer). */
 export function peekBearer({ origin }) {
   return outerBearer({ origin }) ?? usableBearer(originDir({ origin })) ?? remoteBearer({ origin });
+}
+
+/** Does the server know from this token which device it is on? A token Pathsayer made says; a Homestead's names the person
+ *  alone (2026-12-26), and then the request says, with the id the tray keeps beside the token. */
+function deviceHeader(tok, origin) {
+  if (tok?.source !== 'tray' || claimsIn(tok.token) === null) return {};
+  try {
+    const id = readFileSync(join(homedir(), '.config', 'pathsayer', `device-id-${envKeyOf(origin)}`), 'utf8').trim();
+    return /^[\w.-]{1,128}$/.test(id) ? { 'x-pathsayer-device-id': id } : {};
+  } catch { return {}; }
+}
+
+/** What goes with a request to `origin`: the bearer, and the device where the bearer cannot say. Empty for the cloud's bare
+ *  send. Read per request: a Homestead's token lasts five minutes, and a stop ask waits up to nine. */
+export function sendHeaders(tok, origin) {
+  return tok?.token ? { authorization: `Bearer ${tok.token}`, ...deviceHeader(tok, origin) } : {};
+}
+
+/** Has the token in hand run out? Only a Homestead's says when. The tray renews it, so this is a laptop that has just woken,
+ *  or a tray that is not running: never "not signed in". */
+export function hasRunOut(tok) {
+  const exp = claimsIn(tok?.token)?.exp;
+  return typeof exp === 'number' && exp * 1000 <= Date.now();
+}
+
+/** Whose sign-in a token is: a Homestead's is renewed and stays the same person's; any other is its own. */
+export function signInOf(token) {
+  const c = claimsIn(token);
+  return c !== null ? `${c.iss}|${c.sub}` : token ?? null;
 }
 
 /** The mask's feed (2026-09-17): EVERY credential the ladder can see for this origin — the tray's file

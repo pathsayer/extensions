@@ -215,6 +215,18 @@ roll-up and `now` are related but different: `[since]` lists everyone who
 replaced lines (with shares); `now` is the single place the work's reasoning
 lives TODAY.
 
+## A comment with an id above it
+
+A line of the form `// atr_<16 hex> · <date>` (`#` in Python) directly above a comment names the attribution that wrote the comment. The comment is what was true the day it was written. Before you rely on it, to explain why code is shaped as it is or to decide a change is safe, open the id:
+
+```
+call({ op: "recon_get", args: { ids: ["atr_…"] } })
+```
+
+Read its `since` line (how much of that work still stands) and its `now`, when there is one (what replaced it). If most of the work is gone, the comment describes code that has changed: read the successor before you repeat the comment's reason. A comment with no id line has no recorded reasoning. Say that when you lean on it; never invent one.
+
+When you write a comment, state the rule the code holds in a line or two. Leave history, measurements and dates out: the record holds them, and they are what goes stale. Do not write an id line yourself. The repo's own tooling adds it once the record holds your turn.
+
 ---
 
 ## Recon Walk — `recon_walk`, then `recon_walk_query`
@@ -323,7 +335,7 @@ walked 0s ago · rcn_… · 28 nodes · 68 edges · 2 components · 2 overlaps �
   mover's turn says "moved"; this writer's says why.
 - **`budget`** — `massKept` (the share of relevance the kept nodes hold), `truncated`, `walked` (every node the walk collected, kept and cut — all stored), and `frontier` (on a `"*"` walk, the holders past 25).
 - **`newGround`** / **`unmatchable`** — diff and commit walks only: hunks with no
-  recorded prior (no recorded reason exists — say that, never invent one), and
+  recorded prior (no recorded reason exists — never invent one), and
   hunks whose removed lines were all too short to look up (we could not check,
   which is a different claim).
 
@@ -448,10 +460,8 @@ Same recipe, same checks, one list:
    > prior commits (last `<lastTogether>`), and no reason not to this time.
 
    Where the record holds nothing, say "no recorded reason" — never invent one.
-   Hunks under `newGround` have no recorded reason; say that. `checks.copied` may
-   appear on a commit walk too; it is where lines came from, not a conflict, so
-   read it and do not act on it. Before a change or
-   after a commit, if nothing conflicts, say **"Deep recon checks are clean."**
+   `checks.copied` may appear on a commit walk too; it is where lines came from,
+   not a conflict, so read it and do not act on it.
    On a question there is no change to check: close with what the record holds
    on the ask, in the walk's own terms — what stands, what was replaced and by
    what, which pairs are unsettled — each with its `atr_…` and the `rcn_…`. If
@@ -504,4 +514,4 @@ provenance for writes.
 
 ---
 
-*recon skill v1.0.20261127.6*
+*recon skill v1.0.20261226.1*

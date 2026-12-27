@@ -140,5 +140,4 @@ export const DIRECTIVE =
   '"candidates"`), and absences (files that usually change with these did not — make the edit or ' +
   'name in one clause why not). Raise a conflict to the user with the receipt (the attribution\'s ' +
   'verbatim intent, its atr_ id and the walk\'s rcn_, the conflicting diff line) — amend the message ' +
-  'or fix in a follow-up. Hunks under `newGround` have no recorded reason; say that, never invent ' +
-  'one. If nothing conflicts, say "Deep recon checks are clean."';
+  'or fix in a follow-up.';
