@@ -28,7 +28,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { peekBearer, heldSecrets, detectHarness, hasRunOut, isCodexCloud, sendHeaders, signInOf } from './lib/hookauth.mjs';
-import { shipperFor, trayFiles } from './lib/shipper.mjs';
+import { isThere, shipperFor, steadyFirst, trayFiles } from './lib/shipper.mjs';
 import { maskString } from './lib/mask.mjs';
 import { displayNameOf, rootOf } from './lib/checkout.mjs';
 
@@ -120,35 +120,19 @@ async function main() {
 
   // 2026-11-27 — WHERE A MESSAGE GOES: the server of the tray that ships the folder it came from
   // (lib/shipper.mjs) — the session's folder under Claude Code, the call's `sandboxCwd` under Codex —
-  // with the harness's own folder as the tray's tree. A pinned PATHSAYER_ORIGIN, a cloud environment and
-  // an older tray's file answer the same way they always did. Memoized per folder for the process.
+  // with the harness's own folder as the tray's tree. Asked for each message, because a device can
+  // switch to another server while the session is open (2026-12-28).
   const configDir = () => (codex ? process.env.CODEX_HOME || join(homedir(), '.codex') : process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
-  const sessionHarness = () => harness ?? (codex ? 'codex' : 'claude-code');
-  const shippedAt = new Map(); // folder → origin | null
-  const shipperAt = (dir) => {
-    if (!shippedAt.has(dir)) shippedAt.set(dir, shipperFor({ configDir: configDir(), cwd: dir, harness: sessionHarness() }).origin ?? null);
-    return shippedAt.get(dir);
+  const served = new Map(); // repo → what served it until now: this process is one tab's
+  const shipperOf = (msg) => {
+    const { root } = placeFor(msg);
+    const it = shipperFor({ configDir: configDir(), root, harness: harness ?? (codex ? 'codex' : 'claude-code'), before: served.get(root) ?? null });
+    if (it.via === 'tray') served.set(root, { anchor: it.anchor, dev: it.dev === true });
+    return it;
   };
-  const callDir = (msg) => {
-    if (!codex) return process.cwd();
-    const raw = msg?.params?._meta?.[SANDBOX_STATE]?.sandboxCwd;
-    if (typeof raw !== 'string' || !raw) return null;
-    if (!raw.startsWith('file:')) return raw;
-    try { return fileURLToPath(raw); } catch { return null; }
-  };
-  /** The folder-free answer: a pinned origin, a cloud environment, or an older tray's file. */
-  const unplaced = () => shipperFor({ configDir: configDir(), root: null, harness: sessionHarness() }).origin ?? null;
-  /** A tool call's server: its folder's shipper; with no folder, the folder-free answer. */
-  const originForCall = (msg) => { const dir = callDir(msg); return dir ? shipperAt(dir) : unplaced(); };
-  /** Any other message (tools/list …) carries no session content: the session folder's shipper when
-   *  there is one, else the newest signed-in tray that ships anything, else the folder-free answer. */
-  const originForOther = (msg) => {
-    const dir = callDir(msg);
-    const at = dir ? shipperAt(dir) : null;
-    if (at) return at;
-    const listing = trayFiles().filter((f) => Array.isArray(f.ships) && f.ships.length > 0).sort((a, b) => (a.minted_at < b.minted_at ? 1 : a.minted_at > b.minted_at ? -1 : 0));
-    return listing[0]?.origin ?? unplaced();
-  };
+  /** A message that is no tool call (tools/list …) carries no session content: with no shipper, the
+   *  newest signed-in tray that ships anything. */
+  const newestShipping = () => trayFiles().filter((f) => Array.isArray(f.ships) && f.ships.length > 0).sort(steadyFirst)[0];
   /** Nothing to send to: signed in somewhere but not shared here, or not signed in at all. */
   const nowhereLine = () => (trayFiles().length > 0 ? NOT_SHARED : NOT_SIGNED_IN);
 
@@ -232,7 +216,6 @@ async function main() {
     if (msg.method === 'initialize') {
       clientInit = msg.params ?? null;
       upstreams.clear(); // a new client conversation — each upstream is told on its first real message
-      shippedAt.clear();
       codex = msg.params?.clientInfo?.name === CODEX_CLIENT;
       // an explicit PATHSAYER_HARNESS (forwarded by the Codex entry) still wins; else Codex — and Codex
       // Cloud when the entry forwarded the cloud's originator (2026-09-21)
@@ -247,7 +230,9 @@ async function main() {
     if (msg.method === 'notifications/initialized') return; // replayed when the upstream is established
     if (msg.method === 'ping' && isRequest) { write({ jsonrpc: '2.0', id: msg.id, result: {} }); return; }
     const isCall = msg.method === 'tools/call';
-    const origin = isCall ? originForCall(msg) : originForOther(msg);
+    let shipper = shipperOf(msg);
+    if (!shipper.origin && !isCall) shipper = newestShipping() ?? shipper;
+    const { origin } = shipper;
     if (!origin) {
       // 2026-11-27 — nothing ships this folder: no request; the call answers why, the listing is empty
       if (!isRequest) return;
@@ -265,7 +250,7 @@ async function main() {
       else write(errorFor(msg.id, -32001, line));
     };
     if (isCall && !tok) return plainly(NOT_SIGNED_IN);
-    if (hasRunOut(tok)) return plainly(RECONNECTING);
+    if (hasRunOut(tok) || !(await isThere(shipper))) return plainly(RECONNECTING);
     let r;
     try {
       r = await send(origin, msg, tok);

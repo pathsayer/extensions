@@ -154,14 +154,14 @@ export function writeStatus(sessionId, line, meta = {}) {
 
 /** A serve landed: `Recon · …`; bare `Recon` when the serve carried no sidecar
  *  (Gary 08-05: no 'served' word). The rendered text paints NOTHING. */
-export function writeServe(sessionId, renderedText, meta = {}, sidecar = null) {
+export function writeServe(sessionId, renderedText, meta = {}, sidecar = null, server = null) {
   // 2026-08-23 (Gary, ruled) — the bar's files come from the serve's STRUCTURED sidecar
   // (`pathsayer.served`), never from parsing the rendered text (the harvest that read
   // "Gary: not, 100%, 62%" off the mini rows). 2026-08-26 — the names too (`served[].author`):
   // the header harvest went blind on the /5 header's atr_id and nobody's test noticed.
   void renderedText;
   const files = barFiles(sidecar?.served);
-  writeStatus(sessionId, composeLine(reconBody({ names: barNames(sidecar?.served), files })), { op: 'recon', kind: files.length > 0 ? 'files' : 'served', ...meta });
+  writeStatus(sessionId, composeLine(`${server ? `${server}${SEP}` : ''}${reconBody({ names: barNames(sidecar?.served), files })}`), { op: 'recon', kind: files.length > 0 ? 'files' : 'served', ...meta });
 }
 
 /** First names of the served authors (`served[].author`, the full account name), deduped,
@@ -266,3 +266,7 @@ export function writeSilent(sessionId, meta = {}) {
   writeStatus(sessionId, `${PREFIX}${SEP}${DIM}${word}${UNDIM}`, { op: 'recon', kind: 'silent', ...meta });
 }
 
+/** Where recon stands when it is not a serve: signed out, not shared here, a server that doesn't answer. Dimmed, as silence is. */
+export function writeState(sessionId, words) {
+  writeStatus(sessionId, `${PREFIX}${SEP}${DIM}${words}${UNDIM}`, { op: 'recon', kind: 'state' });
+}

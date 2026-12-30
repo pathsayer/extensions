@@ -415,23 +415,23 @@ export async function ship(payload, env = process.env) {
       return { outcome: 'halt', status: res.status };
     }
     const rec = await res.json().catch(() => ({}));
-    // the server's consent at the DECLARATION: a repo not enabled for this cloud device is refused
+    // the server's consent at the DECLARATION: a substream not shared from this cloud device is refused
     // here, with no need — nothing of it is shipped, nothing of it counts as behind
     for (const r of rec.refused ?? []) {
       if (!r || !mine.has(r.session_id)) continue;
       if (r.reason === 'not_consented') refusedIds.add(r.session_id);
       // the shallow-clone rule (R3/R5) — the server could not resolve a shallow clone's repo from its display: zero
-      // or several enabled repos matched. Named, once per session per run: the display, and the
+      // or several shared substreams matched. Named, once per session per run: the display, and the
       // anchor(s) it found (the one to enable, or the ambiguity to settle).
       if (r.reason === 'unresolved_shallow_anchor' && !unresolvedIds.has(r.session_id)) {
         unresolvedIds.add(r.session_id);
         const cands = Array.isArray(r.candidates) ? r.candidates : [];
         const display = typeof r.display === 'string' ? r.display : (mine.get(r.session_id)?.anchor?.display ?? '?');
         say(cands.length === 0
-          ? `this checkout is a shallow clone (its repo root is unknown) and '${display}' matches no repo enabled for this cloud device — enable it from the device's Sharing settings on Home to capture this session.`
+          ? `this checkout is a shallow clone (its repo root is unknown) and '${display}' matches nothing shared from this cloud device — share it from the device's Sharing settings on Home to capture this session.`
           : cands.length === 1
-            ? `this checkout is a shallow clone (its repo root is unknown); '${display}' is ${cands[0]}, which is not enabled for this cloud device — enable it from the device's Sharing settings on Home to capture this session.`
-            : `this checkout is a shallow clone (its repo root is unknown) and '${display}' matches ${cands.length} repos on this device (${cands.join(', ')}) — the session is not captured until one of them is the only enabled '${display}'.`);
+            ? `this checkout is a shallow clone (its repo root is unknown); '${display}' is ${cands[0]}, which is not shared from this cloud device — share it from the device's Sharing settings on Home to capture this session.`
+            : `this checkout is a shallow clone (its repo root is unknown) and '${display}' matches ${cands.length} repos on this device (${cands.join(', ')}) — the session is not captured until one of them is the only '${display}' shared from it.`);
       }
     }
     const needs = (rec.needs ?? []).filter((n) => mine.has(n.session_id));
@@ -439,7 +439,7 @@ export async function ship(payload, env = process.env) {
     for (const need of needs) {
       const s = mine.get(need.session_id);
       // the shallow-clone rule (R3) — the anchor the server RESOLVED this session under (a shallow clone's display →
-      // the device's enabled repo): adopted for the chunks, as an `origin` answer is adopted
+      // the device's shared substream): adopted for the chunks, as an `origin` answer is adopted
       if (need.anchor && typeof need.anchor.key === 'string' && need.anchor.key !== s.anchor.key) {
         say(`this checkout is a shallow clone; the server resolved '${s.anchor.display ?? s.anchor.key}' to ${need.anchor.key} — shipping under it.`);
         s.anchor = { ...s.anchor, ...need.anchor };
@@ -512,7 +512,7 @@ export async function ship(payload, env = process.env) {
     if (!resynced && shipped === shippedBefore) break;
   }
   const refused = refusedIds.size + unresolvedIds.size;
-  if (refusedIds.size > 0) say(`${refusedIds.size} session${refusedIds.size === 1 ? '' : 's'} on a repo not enabled for this cloud device — enable it from the device's Sharing settings on Home to capture them.`);
+  if (refusedIds.size > 0) say(`${refusedIds.size} session${refusedIds.size === 1 ? '' : 's'} not shared from this cloud device — share them from the device's Sharing settings on Home to capture them.`);
   const result = { outcome: 'ok', shipped, sessions: sessions.length, refused, ...(run ? { run } : {}) };
   // ── the run's PULL (2026-09-23), after the save and the delta: the stop ask. A task is the
   //    block answer (the harness continues with it as its instruction); nothing is the ending ask

@@ -49,7 +49,7 @@
 import { dirname } from 'node:path';
 
 import { getBearer, dropBearer, readEpoch, bumpEpoch, detectHarness, hasRunOut, heldSecrets, isCodexCloud, isRemoteHarness, sendHeaders } from './lib/hookauth.mjs';
-import { shipperFor } from './lib/shipper.mjs';
+import { hostOf, isThere, severalServers, shipperFor, tabServer } from './lib/shipper.mjs';
 import { maskString } from './lib/mask.mjs';
 import { git, branchOf, rootOf, rootStateOf, displayNameOf, toplevelOf } from './lib/checkout.mjs';
 export { branchOf, rootOf, toplevelOf };
@@ -421,8 +421,9 @@ async function main() {
     transcriptPath: typeof payload.transcript_path === 'string' && payload.transcript_path ? payload.transcript_path : null,
     cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
     harness: detectHarness(process.env, payload).harness,
+    before: tabServer(payload.session_id || 'default'),
   });
-  if (!shipper.origin) return;
+  if (!shipper.origin || !(await isThere(shipper))) return;
   // In a cloud environment the plugin is its own shipper: its sharing admits the session or not, and
   // until it has said so nothing is sent (ship.mjs cloudConsent — one bytes-free declaration per
   // session, at its start or its first fire). Refused: the first prompt says so once to the person.
@@ -499,7 +500,11 @@ async function main() {
     if (res.status === 401) { if (tok.source === 'cache') await dropBearer({ origin }); return fallback(); }
     if (!res.ok) return fallback();
     body = await res.json().catch(() => null);
-  } catch { return fallback(); /* transport — silent (or the directive), never block the turn */ }
+  } catch {
+    // no answer: the status line says so, on a person's message alone, and the turn goes on
+    if (lane === 'prompt') await import(new URL('./lib/status.mjs', import.meta.url)).then((m) => m.writeState(sessionId, `${hostOf(origin)} isn't answering`)).catch(() => {});
+    return fallback();
+  }
   if (!body?.hookSpecificOutput) return fallback();
   // 2026-08-23 — the statusline sidecar: ours, never the harness's. Used for the bar, then
   // STRIPPED so the stdout envelope stays verbatim (the parity contract below).
@@ -525,7 +530,7 @@ async function main() {
     const statusLib = await import(new URL('./lib/status.mjs', import.meta.url)).catch(() => null);
     const text = body.hookSpecificOutput.additionalContext;
     try {
-      if (typeof text === 'string' && text.length > 0) statusLib?.writeServe(sessionId, text, { surface: fire.surface, op: commit ? 'walk' : 'serve' }, sidecar);
+      if (typeof text === 'string' && text.length > 0) statusLib?.writeServe(sessionId, text, { surface: fire.surface, op: commit ? 'walk' : 'serve' }, sidecar, severalServers() ? hostOf(origin) : null);
       // A REFUSED fire says why: the server's silent sidecar carries the reason (no_space — the
       // caller is in no space at all) and the bar reads "no space" rather than "silent".
       // 2026-10-01 (Gary): a prompt lane the server has turned OFF (`silent: 'lane_off'`) paints

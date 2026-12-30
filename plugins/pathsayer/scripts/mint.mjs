@@ -16,15 +16,71 @@
 // Gates: a recognized harness only (unknown surfaces → silent no-op); idempotent — a machine
 // with a bearer for this origin is armed, so no directive (once per machine per
 // connector, and the bearer lives as long as its grant).
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 
-import { resolveOrigin, stageTicket, hasBearer, detectHarness } from './lib/hookauth.mjs';
-import { trayFiles } from './lib/shipper.mjs';
+import { crawlHome, resolveOrigin, stageTicket, hasBearer, detectHarness } from './lib/hookauth.mjs';
+import { currentServer, hostOf, isThere, keepTabServer, shipperFor, tabServer, trayFiles } from './lib/shipper.mjs';
 import { healQuietly } from './lib/self-heal.mjs'; // a frozen session runs current code: forward the older builds beside this one
 healQuietly(import.meta.url);
 
 // (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its own.)
+
+/** 2026-12-28 — WHICH SERVER THIS IS (Gary: "How will a user track what they expect to be connected to"). Where a device
+ *  knows several servers, a session's first prompt says which one it is connected to, and the first one after a switch says the
+ *  new one; every other prompt says nothing. To the person alone, as the line below. Codex shows it as Claude Code does
+ *  (measured, codex-cli 0.179); a line at a session's start is not shown by Claude Code. */
+const TOOLS = { 'claude-code': 'Claude Code', codex: 'Codex', cowork: 'Cowork' };
+async function sayWhichServer({ name, address }, payload, harness) {
+  const shipper = shipperFor({ transcriptPath: payload.transcript_path || null, cwd: payload.cwd || process.cwd(), harness });
+  if (shipper.via === 'env') return null; // a session pinned to a server of its own
+  const told = join(process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), '.pathsayer', 'hook-state'), 'told-server');
+  const mine = join(told, String(payload.session_id || 'default').replace(/[^\w.-]/g, '_'));
+  let before = null;
+  try { before = readFileSync(mine, 'utf8'); } catch { /* the session's first prompt */ }
+  if (before === name || (shipper.origin && !(await isThere(shipper)))) return null;
+  mkdirSync(told, { recursive: true });
+  writeFileSync(mine, name);
+  // with no file yet the tray is in the middle of a switch, and what is shared there is not known
+  const unshared = shipper.why === 'not_shared' && trayFiles().length > 0 ? ` ${TOOLS[harness] ?? harness}'s work here isn't shared there.` : '';
+  return `${before ? 'now ' : ''}connected to ${hostOf(address)}.${unshared}`;
+}
+
+/** What changed for recon in this tab since its last message, or null: it went off and why, it is on again, another server
+ *  answers, or the tab was opened for a server of its own. The tab's first message only remembers. The status line goes on
+ *  saying why it is off. */
+async function sayWhatChanged(payload, harness, current) {
+  const session = payload.session_id || 'default';
+  const where = { transcriptPath: payload.transcript_path || null, cwd: payload.cwd || process.cwd(), harness };
+  const before = tabServer(session);
+  const now = shipperFor({ ...where, before });
+  if (now.via === 'cloud' || now.via === 'legacy') return null;
+  if (now.via === 'env') {
+    const { PATHSAYER_ORIGIN: _o, PATHSAYER_BASE: _b, ...rest } = process.env;
+    const others = shipperFor({ ...where, env: rest }).origin;
+    if (!others || others === now.origin || before?.origin === now.origin) return null;
+    keepTabServer(session, { origin: now.origin, on: true });
+    return `only this tab is using ${hostOf(now.origin)}.`;
+  }
+  const cur = current?.name ?? null;
+  if (now.origin) {
+    if (!(await isThere(now))) return null;
+    keepTabServer(session, { origin: now.origin, anchor: now.anchor, dev: now.dev === true, on: true, cur });
+    if (before?.anchor !== now.anchor) return null;
+    if (!before.on) return `recon is on again, from ${hostOf(now.origin)}.`;
+    return before.origin === now.origin || before.cur !== cur ? null : `now connected to ${hostOf(now.origin)}.`;
+  }
+  // off: only news for the work this tab was served for, and not in the middle of a switch to another server
+  if (!before?.anchor || before.anchor !== now.anchor || before.cur !== cur) return null;
+  const signedOut = !trayFiles({ all: true }).some((f) => f.origin === before.origin);
+  await import('./lib/status.mjs').then((m) => m.writeState(session, signedOut ? 'signed out' : 'not shared here')).catch(() => {});
+  if (!before.on) return null;
+  keepTabServer(session, { ...before, on: false });
+  return signedOut
+    ? 'the tray is signed out, so recon is off. Sign in to the tray to turn it back on.'
+    : `${TOOLS[harness] ?? harness}'s work here is no longer shared, so recon is off in this tab.`;
+}
 
 async function readStdin() {
   const chunks = [];
@@ -41,7 +97,14 @@ async function main() {
   // hooks wherever they run (local claude-code, codex, a container). Unknown → silent no-op
   // (never guess). Detection is shared (detectHarness — payload-first, because
   // codex inherits the parent env).
-  if (!detectHarness(process.env, payload).harness) return;
+  const { harness } = detectHarness(process.env, payload);
+  if (!harness) return;
+
+  const current = currentServer();
+  const connected = current?.several ? await sayWhichServer(current, payload, harness) : null;
+  const changed = event === 'UserPromptSubmit' ? await sayWhatChanged(payload, harness, current) : null;
+  if (connected ?? changed) return void process.stdout.write(JSON.stringify({ systemMessage: `Pathsayer: ${connected ?? changed}` }));
+  if (current?.several || changed !== null) return;
 
   // the shared auth module owns paths, freshness, and locking. The rig's and the
   // containers' PATHSAYER_TOKEN_FILE / PATHSAYER_TICKET_FILE pins are honored inside it.
