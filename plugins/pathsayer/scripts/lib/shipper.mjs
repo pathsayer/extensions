@@ -13,9 +13,7 @@
 //      and its server is the one its install named (the origin file); none named → none.
 //   3. A tray file that lists this session's pair → its server. An installed tray before a dev one, which says `dev`; the
 //      newest mint among equals. A tab an installed tray has served never goes on to a dev one (`before`).
-//   4. THE ROLLOUT: the ONE token file on this machine an older tray wrote (no list) → that server
-//      takes every session, as before, until its tray updates; two such files → none (no guess).
-//   5. None — `why` says which: no repo here, or nothing shares it.
+//   4. None — `why` says which: no repo here, or nothing shares it.
 // The plugin carries no server of its own: nothing here falls back to a built-in one.
 //
 // 2026-12-28 — WHICH SERVER, AND NOT ONLY WHERE. A device is connected to one server at a time, and its tray says
@@ -29,6 +27,7 @@ import { isAbsolute, join, relative } from 'node:path';
 
 import { isCodexCloud, isRemoteHarness, resolveOrigin } from './hookauth.mjs';
 import { rootOf } from './checkout.mjs';
+import { CONFIG, STATE } from './places.mjs';
 
 const TOKEN_FILE = /^client-token-.+\.json$/;
 /** The harnesses a tray's pair can name; a session under any other gets no harness check. */
@@ -41,17 +40,17 @@ const plain = (address) => address.replace(/\/+$/, '');
  *  others. Null where no tray says: an older one, or none. */
 export function currentServer({ home = homedir() } = {}) {
   try {
-    const { cur_server: cur, servers } = JSON.parse(readFileSync(join(home, '.pathsayer', 'servers.json'), 'utf8'));
+    const { cur_server: cur, servers } = JSON.parse(readFileSync(join(home, ...STATE, 'servers.json'), 'utf8'));
     const it = servers.find((s) => s.id === cur || s.address === cur);
     return { name: it.id ?? plain(it.address), address: plain(it.address), several: servers.length > 1 };
   } catch { return null; }
 }
 
 /** Every tray token file on this machine: `<home>/.config/pathsayer/client-token-*.json`, parsed.
- *  `ships` is the list, or null for a file an older tray (or the headless CLI) wrote. A file with no
+ *  `ships` is what this device shares there; a file that says nothing of it shares nothing. A file with no
  *  token or no origin is not a tray's and is left out. */
 export function trayFiles({ home = homedir(), all = false } = {}) {
-  const dir = join(home, '.config', 'pathsayer');
+  const dir = join(home, ...CONFIG);
   let names = [];
   try { names = readdirSync(dir).filter((n) => TOKEN_FILE.test(n)); } catch { return []; }
   const out = [];
@@ -59,9 +58,7 @@ export function trayFiles({ home = homedir(), all = false } = {}) {
     try {
       const f = JSON.parse(readFileSync(join(dir, name), 'utf8'));
       if (!f || typeof f.token !== 'string' || f.token === '' || typeof f.origin !== 'string' || f.origin === '') continue;
-      const ships = Array.isArray(f.ships)
-        ? f.ships.filter((p) => p && typeof p.harness === 'string' && typeof p.tree === 'string' && typeof p.anchor_key === 'string')
-        : null;
+      const ships = (Array.isArray(f.ships) ? f.ships : []).filter((p) => p && typeof p.harness === 'string' && typeof p.tree === 'string' && typeof p.anchor_key === 'string');
       out.push({ origin: plain(f.origin), token: f.token, minted_at: typeof f.minted_at === 'string' ? f.minted_at : '', ships, ...(typeof f.server === 'string' ? { server: f.server } : {}), ...(f.dev === true ? { dev: true } : {}) });
     } catch { /* torn or not JSON — absent */ }
   }
@@ -83,7 +80,7 @@ export async function isThere({ origin, server }) {
 export const steadyFirst = (a, b) => Number(a.dev === true) - Number(b.dev === true) || (a.minted_at < b.minted_at ? 1 : a.minted_at > b.minted_at ? -1 : 0);
 
 /** What this tab was last served by: `{ origin, anchor, dev?, on, cur? }`, or null. Kept beside the hooks' other state. */
-const tabFile = (sessionId, { home, env }) => join(env.PATHSAYER_HOOK_STATE || join(home, '.pathsayer', 'hook-state'), 'tab-server', String(sessionId).replace(/[^\w.-]/g, '_'));
+const tabFile = (sessionId, { home, env }) => join(env.PATHSAYER_HOOK_STATE || join(home, ...STATE, 'hook-state'), 'tab-server', String(sessionId).replace(/[^\w.-]/g, '_'));
 export function tabServer(sessionId, { home = homedir(), env = process.env } = {}) {
   try { return JSON.parse(readFileSync(tabFile(sessionId, { home, env }), 'utf8')); } catch { return null; }
 }
@@ -115,7 +112,7 @@ function within(tree, path) {
  *  plugin's server process), `configDir` — the harness's own folder, which is the tray's tree;
  *  `cwd` is the session's folder (its repo's root commit is computed unless `root` is given — `null`
  *  for none); `before` is what served this tab until now (`tabServer`).
- *  → `{ origin, server?, anchor?, dev?, via: 'env' | 'cloud' | 'tray' | 'legacy' }` or `{ origin: null, why, anchor? }`. */
+ *  → `{ origin, server?, anchor?, dev?, via: 'env' | 'cloud' | 'tray' }` or `{ origin: null, why, anchor? }`. */
 export function shipperFor({ transcriptPath = null, configDir = null, cwd = null, root, harness = null, before = null, env = process.env, home = homedir() } = {}) {
   const pinned = env.PATHSAYER_ORIGIN || env.PATHSAYER_BASE;
   if (pinned) return { origin: pinned, via: 'env' };
@@ -133,7 +130,7 @@ export function shipperFor({ transcriptPath = null, configDir = null, cwd = null
     return false;
   };
   if (anchor) {
-    const matches = files.filter((f) => f.ships?.some((p) => p.anchor_key === anchor && inTree(p.tree) && (!checkHarness || !PAIR_HARNESSES.has(p.harness) || p.harness === harness)));
+    const matches = files.filter((f) => f.ships.some((p) => p.anchor_key === anchor && inTree(p.tree) && (!checkHarness || !PAIR_HARNESSES.has(p.harness) || p.harness === harness)));
     if (matches.length > 0) {
       matches.sort(steadyFirst);
       const [it] = matches;
@@ -141,8 +138,5 @@ export function shipperFor({ transcriptPath = null, configDir = null, cwd = null
       return { origin: it.origin, via: 'tray', anchor, ...(it.dev ? { dev: true } : {}), ...(it.server ? { server: it.server } : {}) };
     }
   }
-  // the rollout: the one file an older tray wrote (no list) keeps the pre-plan reading for its server
-  const legacy = files.filter((f) => f.ships === null);
-  if (legacy.length === 1) return { origin: legacy[0].origin, via: 'legacy' };
   return { origin: null, why: anchor ? 'not_shared' : 'no_repo', ...(anchor ? { anchor } : {}) };
 }

@@ -43,6 +43,7 @@ healQuietly(import.meta.url);
 import { homedir } from 'node:os';
 import process from 'node:process';
 import { detectHarness } from './lib/hookauth.mjs';
+import { PLUGIN } from './lib/places.mjs';
 
 /** The hook payload on stdin (Claude and Codex both send one). Empty or malformed → {}. */
 async function readStdin() {
@@ -52,9 +53,12 @@ async function readStdin() {
   return raw ? JSON.parse(raw) : {};
 }
 
-/** Ours = any pathsayer statusline.sh, whatever root it was installed from. */
-export function isOurCommand(command) {
-  return typeof command === 'string' && /pathsayer[^"]*\/scripts\/statusline\.sh$/.test(command);
+/** Ours = this plugin's statusline.sh, whatever root it was installed from. A company's plugin (`acme-pathsayer`) and Pathsayer's
+ *  own can both be here: the other's is someone else's, or the two would put their own back at every start. */
+export function isOurCommand(command, plugin = PLUGIN) {
+  if (typeof command !== 'string' || !/pathsayer[^"]*\/scripts\/statusline\.sh$/.test(command)) return false;
+  const companys = command.split('/').find((folder) => /^[a-z0-9-]+-pathsayer$/.test(folder));
+  return plugin === 'pathsayer' ? companys === undefined : companys === plugin;
 }
 
 /** The four-state decision, pure: returns the settings object to write, or null for no-op. */
@@ -107,7 +111,7 @@ async function main() {
 
     const configDir = process.env['CLAUDE_CONFIG_DIR'] || join(homedir(), '.claude');
     const settingsPath = join(configDir, 'settings.json');
-    const markerPath = join(configDir, 'pathsayer', 'statusline-installed.json');
+    const markerPath = join(configDir, PLUGIN, 'statusline-installed.json');
     const scriptPath = join(dirname(fileURLToPath(import.meta.url)), 'statusline.sh');
     if (!existsSync(settingsPath) || !existsSync(scriptPath)) return;
 

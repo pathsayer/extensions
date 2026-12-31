@@ -132,7 +132,7 @@ async function main() {
   };
   /** A message that is no tool call (tools/list …) carries no session content: with no shipper, the
    *  newest signed-in tray that ships anything. */
-  const newestShipping = () => trayFiles().filter((f) => Array.isArray(f.ships) && f.ships.length > 0).sort(steadyFirst)[0];
+  const newestShipping = () => trayFiles().filter((f) => f.ships.length > 0).sort(steadyFirst)[0];
   /** Nothing to send to: signed in somewhere but not shared here, or not signed in at all. */
   const nowhereLine = () => (trayFiles().length > 0 ? NOT_SHARED : NOT_SIGNED_IN);
 

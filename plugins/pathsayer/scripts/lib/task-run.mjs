@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { crawlHome, detectHarness, isCodexCloud, isRemoteHarness, stateDir } from './hookauth.mjs';
+import { STATE } from './places.mjs';
 
 /** The run id's shape — `run_` + 16 hex (like the tray's `dev_`). */
 export const TASK_RUN_ID = /^run_[0-9a-f]{16}$/;
@@ -71,7 +72,7 @@ const statePath = (ctx) => join(stateDir(ctx), 'run.json');
  *  the bind lands): an id matched while the server could not be reached is presented again on
  *  the next prompt, whatever origin that fire resolves. */
 function keptIdPath(sessionId) {
-  const root = process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), '.pathsayer', 'hook-state');
+  const root = process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), ...STATE, 'hook-state');
   const dir = join(root, 'task-run-ids');
   mkdirSync(dir, { recursive: true });
   return join(dir, String(sessionId).replace(/[^\w.-]/g, '_'));

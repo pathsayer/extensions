@@ -16,6 +16,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, statSync, c
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { claimsIn } from './mask.mjs';
+import { CONFIG, STATE } from './places.mjs';
 
 /** The server an install named, or none: PATHSAYER_ORIGIN > legacy PATHSAYER_BASE (the named
  *  migration) > the origin file. The plugin carries NO server of its own (2026-11-27): with none of
@@ -31,7 +32,7 @@ export function resolveOrigin({ home = homedir() } = {}) {
   // one while the plugin carried a default). Resolved from homedir() exactly as trayTokenPath is —
   // the two files live side by side. A missing, empty or malformed file is none.
   try {
-    const fromFile = readFileSync(join(home, '.config', 'pathsayer', 'origin'), 'utf8').trim();
+    const fromFile = readFileSync(join(home, ...CONFIG, 'origin'), 'utf8').trim();
     if (/^https?:\/\/[^\s/]+$/i.test(fromFile)) return fromFile;
   } catch { /* no origin file */ }
   return null;
@@ -50,7 +51,7 @@ export function crawlHome(existsFn = existsSync) {
 /** The MACHINE's dir for an origin: the bearer lives here, above every session
  *  (one mint per machine; every session on it is armed). 0700. */
 export function originDir({ origin }) {
-  const root = process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), '.pathsayer', 'hook-state');
+  const root = process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), ...STATE, 'hook-state');
   const host = String(origin).replace(/^[a-z]+:\/\//i, '').replace(/[^\w.-]/g, '_');
   const dir = join(root, host);
   mkdirSync(dir, { recursive: true });
@@ -176,7 +177,7 @@ export function envKeyOf(origin) {
 
 /** Where the tray writes the plugin's client token for this origin. */
 export function trayTokenPath({ origin }) {
-  return join(homedir(), '.config', 'pathsayer', `client-token-${envKeyOf(origin)}.json`);
+  return join(homedir(), ...CONFIG, `client-token-${envKeyOf(origin)}.json`);
 }
 
 /** Rung 1. A torn, empty, or other-origin file is absent — never a throw (hooks are fail-open). */
@@ -259,7 +260,7 @@ export function peekBearer({ origin }) {
 function deviceHeader(tok, origin) {
   if (tok?.source !== 'tray' || claimsIn(tok.token) === null) return {};
   try {
-    const id = readFileSync(join(homedir(), '.config', 'pathsayer', `device-id-${envKeyOf(origin)}`), 'utf8').trim();
+    const id = readFileSync(join(homedir(), ...CONFIG, `device-id-${envKeyOf(origin)}`), 'utf8').trim();
     return /^[\w.-]{1,128}$/.test(id) ? { 'x-pathsayer-device-id': id } : {};
   } catch { return {}; }
 }

@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { crawlHome, resolveOrigin, stageTicket, hasBearer, detectHarness } from './lib/hookauth.mjs';
 import { currentServer, hostOf, isThere, keepTabServer, shipperFor, tabServer, trayFiles } from './lib/shipper.mjs';
 import { healQuietly } from './lib/self-heal.mjs'; // a frozen session runs current code: forward the older builds beside this one
+import { STATE } from './lib/places.mjs';
 healQuietly(import.meta.url);
 
 // (The plugin's baked origin, bakedOrigin(), went 2026-11-27: the plugin carries no server of its own.)
@@ -35,7 +36,7 @@ const TOOLS = { 'claude-code': 'Claude Code', codex: 'Codex', cowork: 'Cowork' }
 async function sayWhichServer({ name, address }, payload, harness) {
   const shipper = shipperFor({ transcriptPath: payload.transcript_path || null, cwd: payload.cwd || process.cwd(), harness });
   if (shipper.via === 'env') return null; // a session pinned to a server of its own
-  const told = join(process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), '.pathsayer', 'hook-state'), 'told-server');
+  const told = join(process.env.PATHSAYER_HOOK_STATE || join(crawlHome(), ...STATE, 'hook-state'), 'told-server');
   const mine = join(told, String(payload.session_id || 'default').replace(/[^\w.-]/g, '_'));
   let before = null;
   try { before = readFileSync(mine, 'utf8'); } catch { /* the session's first prompt */ }
@@ -55,7 +56,7 @@ async function sayWhatChanged(payload, harness, current) {
   const where = { transcriptPath: payload.transcript_path || null, cwd: payload.cwd || process.cwd(), harness };
   const before = tabServer(session);
   const now = shipperFor({ ...where, before });
-  if (now.via === 'cloud' || now.via === 'legacy') return null;
+  if (now.via === 'cloud') return null;
   if (now.via === 'env') {
     const { PATHSAYER_ORIGIN: _o, PATHSAYER_BASE: _b, ...rest } = process.env;
     const others = shipperFor({ ...where, env: rest }).origin;
